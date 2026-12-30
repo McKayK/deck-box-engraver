@@ -25,9 +25,9 @@ const SIDE_FACES = {
 const PW = 74.273, PH = 65.295, PE = 1.2;   // plate wide-face size; sloped-edge strip width
 const PLATE = { cx: -0.0635, cy: -94.6274, z: -0.254, t: 2.413 };
 // Side plates (detail top + sides model): wide face 68.41 x 98.7 mm, 1.27 mm thick, 45-degree edges.
-const SW = 68.41, SH = 98.7, SE = 1.0;
+const SW = 68.41, SH = 98.7, SE = 0.8, ST = 0.762;   // V2 side plates: 0.762 mm thick
 const sideEdges = () => [[-SW / 2, -SH / 2, -SW / 2 + SE, SH / 2], [SW / 2 - SE, -SH / 2, SW / 2, SH / 2], [-SW / 2, -SH / 2, SW / 2, -SH / 2 + SE], [-SW / 2, SH / 2 - SE, SW / 2, SH / 2]]
-  .map(r => ({ r, wall: 0.6, what: 'the sloped edge of the side plate' }));
+  .map(r => ({ r, wall: 0.38, what: 'the sloped edge of the side plate' }));
 const PROFILES = [
   {
     id: 'standard', name: 'Top loader', stl: 'top-loader.stl',
@@ -49,7 +49,9 @@ const PROFILES = [
   {
     // Top AND both sides are separate plates, each printed wide (outer) face down, then glued into pockets. This STL sits
     // 0.254 mm higher than the others (z starts at 0), so the box faces are shifted to match. Side plates are 1.27 mm
-    // thick, so side designs default to 0.6 mm deep. Preview-only `pieces` move each plate into its pocket.
+    // thick (V2, was 1.27; the old pockets left only 0.05 mm of wall over the lid groove). The plates are glued onto
+    // solid wall, so their backing only has to hold together while printing (one layer, minBack 0.2 mm); side designs
+    // default to 0.4 mm deep (2 layers). Preview-only `pieces` move each plate into its pocket.
     id: 'detail-all', name: 'Top loader, detail top + sides (glued-in plates)', stl: 'top-loader-detail-all.stl',
     pieces: [
       { select: (x, y) => y < -56 && Math.abs(x) < 45, matrix: [1, 0, 0, 0,  0, 0, -1, 0,  0, 1, 0, 0,  0.0635, -51.82, -59.376, 1] },
@@ -57,8 +59,8 @@ const PROFILES = [
       { select: x => x < -45, matrix: [0, 0, -1, 0,  0, 1, 0, 0,  1, 0, 0, 0,  -39.67, 0, -52.3695, 1] },
     ],
     faces: [
-      { id: 'left',  name: 'Left plate',  piece: 1, N: [0, 0, -1], U: [0, -1, 0], c: [82.765, 0, 0],   w: SW, h: SH, wall: 1.27, depth: 0.6, thin: sideEdges() },
-      { id: 'right', name: 'Right plate', piece: 2, N: [0, 0, -1], U: [0, -1, 0], c: [-89.1145, 0, 0], w: SW, h: SH, wall: 1.27, depth: 0.6, thin: sideEdges() },
+      { id: 'left',  name: 'Left plate',  piece: 1, N: [0, 0, -1], U: [0, -1, 0], c: [82.765, 0, 0],   w: SW, h: SH, wall: ST, depth: 0.4, minBack: 0.2, glued: true, thin: sideEdges() },
+      { id: 'right', name: 'Right plate', piece: 2, N: [0, 0, -1], U: [0, -1, 0], c: [-89.1145, 0, 0], w: SW, h: SH, wall: ST, depth: 0.4, minBack: 0.2, glued: true, thin: sideEdges() },
       { ...SIDE_FACES.back, c: [0, 0, 0] },
       { id: 'top', name: 'Top plate', piece: 0, N: [0, 0, -1], U: [0, 1, 0], c: [PLATE.cx, PLATE.cy, 0], w: PW, h: PH,
         wall: PLATE.t, depth: 1.0,
@@ -485,14 +487,17 @@ function placedForExport(f, s) {
   clip.delete();
   return out;
 }
+const minBack = f => f.minBack ?? 0.4;   // material that must stay behind a cut (glued plates: 0.2)
 function warningsFor(f, s, p) {
   const out = [];
   if (p.cut.isEmpty()) out.push('The design is completely off this face, so nothing will be cut.');
   const inlays = baseArt(f, s).groups.filter(g => g.kind === 'inlay').length;
   if (inlays && s.depth < 0.4) out.push('Inlays thinner than 0.4 mm (about 2 layers) can let the box color show through. 0.6 mm or more looks solid.');
-  if (s.depth > f.wall - 0.4) out.push(`Only ${(f.wall - s.depth).toFixed(2)} mm of wall would be left behind this design. Keep at least 0.4 mm so it doesn't punch through.`);
+  if (s.depth > f.wall - minBack(f) + 1e-9) out.push(f.glued
+    ? `Only ${(f.wall - s.depth).toFixed(2)} mm of plate would be left behind this design. It's glued onto the box wall, but keep at least ${minBack(f)} mm (one layer) so it prints in one piece.`
+    : `Only ${(f.wall - s.depth).toFixed(2)} mm of wall would be left behind this design. Keep at least ${minBack(f)} mm so it doesn't punch through.`);
   for (const z of f.thin) {
-    if (s.depth <= z.wall - 0.4) continue;
+    if (s.depth <= z.wall - minBack(f) + 1e-9) continue;
     const zr = rectCS(...z.r), hit = p.cut.intersect(zr), a = hit.area(); zr.delete(); hit.delete();
     if (a > 0.5) out.push(`Part of the design sits on ${z.what}, where the wall is only ${z.wall} mm. At ${s.depth} mm deep it could break through there. Move it away from the edge or reduce the depth.`);
   }
@@ -753,7 +758,7 @@ function renderEditor() {
   $('#edEmpty').hidden = !!s; $('#edControls').hidden = !s;
   if (!s) return;
   $('#dx').min = -Math.ceil(f.w); $('#dx').max = Math.ceil(f.w); $('#dy').min = -Math.ceil(f.h); $('#dy').max = Math.ceil(f.h);
-  $('#depth').max = Math.max(0.2, +(f.wall - 0.2).toFixed(1));
+  $('#depth').max = Math.max(0.2, +(f.wall - Math.min(0.2, minBack(f))).toFixed(2));
   document.querySelectorAll('.rot button').forEach(b => b.classList.toggle('on', +b.dataset.rot === s.rot));
   // Single-color designs: Engrave / Color inlay switch. Multi-color designs: the colors panel.
   $('#modeWrap').hidden = s.multi; $('#weightRow').hidden = s.multi; $('#colorsPanel').hidden = !s.multi;
@@ -1167,7 +1172,7 @@ function loadProfile(p) {
   const lowered = [];
   for (const f of FACES) {
     const s = state[f.id]; if (!s) continue;
-    const safe = +(f.wall - 0.4).toFixed(2);
+    const safe = +(f.wall - minBack(f)).toFixed(2);
     if (s.depth > safe) { s.depth = Math.min(f.depth, safe); lowered.push(`${f.name} to ${s.depth} mm`); }
   }
   const stl = window.__BOXES__[p.stl];
